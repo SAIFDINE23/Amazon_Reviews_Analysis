@@ -1,16 +1,21 @@
 import asyncio
-from playwright.async_api import async_playwright
-import pandas as pd
-import os
 import random
+import os
+import pandas as pd
+from playwright.async_api import async_playwright
 
-# URL du produit et template pour les pages de reviews
-PRODUCT_URL = "https://www.amazon.com/dp/B0CN1QSH8Q"
+# =========================
+# CONFIGURATION
+# =========================
+
+ASIN = "B0CHFDWF3L"   # 🔥 UN SEUL ASIN (source de vérité)
+MAX_PAGES = 5
+
 REVIEWS_URL_TEMPLATE = (
-    "https://www.amazon.com/iJoy-Rechargeable-Wireless-Headphones-Bluetooth/product-reviews/B01HNMTCE2/ref=cm_cr_dp_d_show_all_btm?ie=UTF8&reviewerType=all_reviews&pageNumber={page}"
+    f"https://www.amazon.com/product-reviews/{ASIN}/"
+    "?ie=UTF8&reviewerType=all_reviews&pageNumber={page}"
 )
 
-# Liste d'User Agents
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/117.0",
@@ -18,98 +23,129 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 ]
 
+PROXIES_FILE = (
+    "C:/Users/saife/PycharmProjects/pythonProject/.venv/"
+    "AmazonProject/proxies/valid_proxies.txt"
+)
 
-# Fonction pour lire les proxies depuis le fichier
+# =========================
+# PROXIES
+# =========================
+
 def read_proxies(file_path):
     try:
-        with open(file_path, 'r') as file:
-            proxies = [line.strip() for line in file.readlines() if line.strip()]
-        return proxies
+        with open(file_path, "r") as f:
+            return [line.strip() for line in f if line.strip()]
     except FileNotFoundError:
-        print(f"❌ Erreur : Le fichier proxy {file_path} n'existe pas.")
+        print("⚠️ Fichier proxy introuvable")
         return []
 
-# Fonction pour récupérer un proxy aléatoire
 def get_random_proxy(proxies):
-    if proxies:
-        return random.choice(proxies)
-    return None  # Aucun proxy disponible
+    return random.choice(proxies) if proxies else None
 
-async def scrape_reviews(product_url, max_pages, proxies):
+# =========================
+# SCRAPER
+# =========================
+
+async def scrape_reviews(max_pages, proxies):
     reviews = []
 
     async with async_playwright() as p:
-        proxy_server = get_random_proxy(proxies)
-        browser_options = {"headless": True, "args": ["--ignore-certificate-errors"]}
+        proxy = get_random_proxy(proxies)
 
-        if proxy_server:
-            browser_options["proxy"] = {"server": proxy_server}
-            print(f"🌐 Utilisation du proxy : {proxy_server}")
+        browser_options = {
+            "headless": True,
+            "args": [
+                "--disable-blink-features=AutomationControlled",
+                "--ignore-certificate-errors"
+            ]
+        }
+
+        if proxy:
+            browser_options["proxy"] = {"server": proxy}
+            print(f"🌐 Proxy utilisé : {proxy}")
 
         browser = await p.chromium.launch(**browser_options)
-        context = await browser.new_context(user_agent=random.choice(USER_AGENTS))
+
+        context = await browser.new_context(
+            user_agent=random.choice(USER_AGENTS),
+            viewport={"width": 1280, "height": 800},
+            locale="en-US"
+        )
+
         page = await context.new_page()
 
         for current_page in range(1, max_pages + 1):
-            review_url = REVIEWS_URL_TEMPLATE.format(page=current_page)
-            print(f"📄 Scraping page {current_page}: {review_url}")
+            url = REVIEWS_URL_TEMPLATE.format(page=current_page)
+            print(f"📄 Page {current_page} → {url}")
 
             try:
-                await page.goto(review_url, timeout=60000)
-                await page.wait_for_load_state('networkidle', timeout=60000)
-                print(await page.content())
+                await page.goto(url, timeout=60000)
 
-                # Simuler un comportement humain
-                await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                await asyncio.sleep(random.uniform(5, 9))  # délai aléatoire
+                # 🔥 attendre les reviews explicitement
+                await page.wait_for_selector(
+                    "span[data-hook='review-body']",
+                    timeout=60000
+                )
 
-                # Vérifier si on peut récupérer le contenu de la page
-                try:
-                    review_elements = await page.query_selector_all("span[data-hook='review-body'] span")
-                except Exception as e:
-                    print(f"⚠️ Problème avec la récupération des reviews sur la page {current_page}: {e}")
-                    continue
+                # Scroll humain
+                await page.mouse.wheel(0, 4000)
+                await asyncio.sleep(random.uniform(3, 6))
+
+                review_elements = await page.query_selector_all(
+                    "span[data-hook='review-body']"
+                )
 
                 if not review_elements:
-                    print(f"⚠️ Aucune review trouvée sur la page {current_page}")
+                    print("⚠️ Aucune review détectée")
                     continue
 
                 for element in review_elements:
-                    review_text = await element.inner_text()
-                    reviews.append(review_text.strip())
+                    text = await element.inner_text()
+                    text = text.replace("\n", " ").strip()
+                    if text:
+                        reviews.append(text)
 
-                print(f"✅ Page {current_page} scrapée avec succès.")
+                print(f"✅ {len(review_elements)} reviews récupérées")
 
             except Exception as e:
-                print(f"❌ Échec du scraping de la page {current_page}: {e}")
+                print(f"❌ Erreur page {current_page} : {e}")
+
+            # Délai anti-ban
+            await asyncio.sleep(random.uniform(5, 9))
 
         await browser.close()
 
     return reviews
 
+# =========================
+# MAIN
+# =========================
+
 async def main():
-    proxies_file_path = "C:/Users/saife/PycharmProjects/pythonProject/.venv/AmazonProject/proxies/valid_proxies.txt"
-    proxies = read_proxies(proxies_file_path)
+    proxies = read_proxies(PROXIES_FILE)
 
     if not proxies:
-        print("⚠️ Aucun proxy valide trouvé. Le scraping risque d'échouer.")
+        print("⚠️ Aucun proxy chargé (ça peut marcher, mais risque captcha)")
 
-    max_pages = 5
-    reviews = await scrape_reviews(PRODUCT_URL, max_pages, proxies)
+    reviews = await scrape_reviews(MAX_PAGES, proxies)
 
-    if reviews:
-        print(f"📊 Total des reviews scrapées: {len(reviews)}")
+    if not reviews:
+        print("❌ Aucune review récupérée")
+        return
 
-        # Sauvegarder les reviews dans un fichier CSV
-        chemin_base = os.path.dirname(os.path.abspath(__file__))
-        chemin_reviews = os.path.join(chemin_base, "..", "data", "raw_reviews.csv")
+    print(f"📊 Total reviews : {len(reviews)}")
 
-        df = pd.DataFrame({'review_text': reviews})
-        df.to_csv(chemin_reviews, index=False, encoding='utf-8-sig')
+    # Sauvegarde CSV
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    output_path = os.path.join(base_dir, "..", "data", "raw_reviews.csv")
 
-        print(f"✅ Reviews sauvegardées dans : {chemin_reviews}")
-    else:
-        print("❌ Échec du scraping des reviews.")
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-if __name__ == '__main__':
+    df = pd.DataFrame({"review_text": reviews})
+    df.to_csv(output_path, index=False, encoding="utf-8-sig")
+
+    print(f"✅ Reviews sauvegardées dans : {output_path}")
+
+if __name__ == "__main__":
     asyncio.run(main())

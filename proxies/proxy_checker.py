@@ -5,45 +5,55 @@ import os
 
 q = queue.Queue()
 valid_proxies = []
+lock = threading.Lock()
 
-# Charger les proxies à partir du fichier
+TEST_URL = "https://www.amazon.com/"
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    )
+}
+
 chemin_base = os.path.dirname(__file__)
 chemin_proxies = os.path.join(chemin_base, "proxies.txt")
 
 with open(chemin_proxies, "r") as f:
-    proxies = f.read().splitlines()
-    for p in proxies:
+    for p in f.read().splitlines():
         q.put(p)
 
-def check_proxies():
-    global q
+def check_proxy():
     while not q.empty():
         proxy = q.get()
         try:
-            res = requests.get("http://ipinfo.io/json",
-                               proxies={"http": proxy, "https": proxy},
-                               timeout=3)  # Délai d'expiration réduit à 3 secondes
-            if res.status_code == 200:
-                print(f"Valid proxy: {proxy}")
-                valid_proxies.append(proxy)
-        except:
-            continue
+            res = requests.get(
+                TEST_URL,
+                headers=HEADERS,
+                proxies={"http": proxy, "https": proxy},
+                timeout=5
+            )
 
-# Lancer des threads pour vérifier les proxies
+            if res.status_code == 200 and "Amazon" in res.text:
+                with lock:
+                    valid_proxies.append(proxy)
+                print(f"✅ Amazon OK : {proxy}")
+
+        except:
+            pass
+
 threads = []
-for _ in range(20):  # Augmenter le nombre de threads à 20 pour une meilleure parallélisation
-    t = threading.Thread(target=check_proxies)
+for _ in range(10):
+    t = threading.Thread(target=check_proxy)
     t.start()
     threads.append(t)
 
-# Attendre que tous les threads se terminent
 for t in threads:
     t.join()
 
-# Écrire les proxies valides dans le fichier
-chemin_valid_proxies = os.path.join(chemin_base, "valid_proxies.txt")
-with open(chemin_valid_proxies, "w") as f:
-    for proxy in valid_proxies:
-        f.write(proxy + "\n")
+chemin_valid = os.path.join(chemin_base, "valid_proxies.txt")
+with open(chemin_valid, "w") as f:
+    for p in valid_proxies:
+        f.write(p + "\n")
 
-print("Valid proxies saved to valid_proxies.txt")
+print(f"🔥 {len(valid_proxies)} proxies valides pour Amazon")
